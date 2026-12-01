@@ -1,0 +1,62 @@
+name: Ethereum fork security lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      fork_block:
+        description: 'Ethereum mainnet snapshot block'
+        required: true
+        default: '19000000'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fork-regression:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1.4.0
+        with:
+          version: v1.3.6
+          cache: false
+      - name: Build and run offline regression tests
+        run: forge test
+      - name: Start isolated Ethereum fork
+        env:
+          ETH_RPC_URL: ${{ secrets.ETH_RPC_URL }}
+          FORK_BLOCK: ${{ inputs.fork_block }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$ETH_RPC_URL" ]] || { echo "Set repository secret ETH_RPC_URL."; exit 1; }
+          [[ "$FORK_BLOCK" =~ ^[1-9][0-9]{0,9}$ ]] || { echo "Invalid block number."; exit 1; }
+          [[ "$(cast chain-id --rpc-url "$ETH_RPC_URL" 2>/dev/null)" == 1 ]] || { echo "RPC must be Ethereum mainnet."; exit 1; }
+          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --fork-url "$ETH_RPC_URL" --fork-block-number "$FORK_BLOCK" >"$RUNNER_TEMP/anvil.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/anvil.pid"
+          for attempt in {1..45}; do
+            if cast chain-id --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          [[ "$(cast chain-id --rpc-url http://127.0.0.1:8545)" == 31337 ]]
+          [[ "$(cast block-number --rpc-url http://127.0.0.1:8545)" == "$FORK_BLOCK" ]]
+          echo "Verified local fork at Ethereum block $FORK_BLOCK."
+      - name: Run fixture regression tests on the fork
+        run: forge test --fork-url http://127.0.0.1:8545
+      - name: Stop fork
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/anvil.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/anvil.pid")" 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/anvil.pid" "$RUNNER_TEMP/anvil.log"
