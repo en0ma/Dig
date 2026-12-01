@@ -124,3 +124,65 @@ contract StakingPool2022Test {
         require(pool.assets() == 0 && pool.supply() == 0, "incomplete exit");
     }
 }
+
+// Local fixture receiver: checks that the pool rejects nested entry and that
+// failed payouts roll back accounting. No external protocol calls.
+contract StakingCallbackReceiver {
+    StakingPool2022 private immutable pool;
+    bool public rejectedNestedEntry;
+    bool public rejectPayment;
+
+    constructor(StakingPool2022 target) { pool = target; }
+
+    function stake() external payable { pool.deposit{value: msg.value}(1); }
+
+    function exit(uint256 amount) external { pool.redeem(amount, amount); }
+
+    function setRejectPayment(bool value) external { rejectPayment = value; }
+
+    receive() external payable {
+        if (rejectPayment) revert("receiver rejected payment");
+        try pool.redeem(1, 0) returns (uint256) {
+            revert("nested entry unexpectedly accepted");
+        } catch (bytes memory reason) {
+            require(bytes4(reason) == StakingPool2022.Reentered.selector, "wrong guard");
+            rejectedNestedEntry = true;
+        }
+    }
+}
+
+contract StakingCallbackTest {
+    StakingVm private constant vm = StakingVm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    StakingPool2022 private pool;
+    StakingCallbackReceiver private receiver;
+
+    function setUp() public {
+        vm.deal(address(this), 10 ether);
+        pool = new StakingPool2022();
+        receiver = new StakingCallbackReceiver(pool);
+        receiver.stake{value: 2 ether}();
+    }
+
+    function testNestedRedemptionRejected() public {
+        receiver.exit(1 ether);
+        require(receiver.rejectedNestedEntry(), "callback not checked");
+        require(address(receiver).balance == 1 ether, "unexpected payment");
+        require(pool.assets() == 1 ether, "asset accounting");
+        require(pool.supply() == 1 ether, "share accounting");
+        require(pool.shares(address(receiver)) == 1 ether, "receiver shares");
+        require(address(pool).balance == pool.assets(), "balance mismatch");
+    }
+
+    function testFailedPayoutRollsBackAccountingAndAllowsRetry() public {
+        receiver.setRejectPayment(true);
+        vm.expectRevert(StakingPool2022.TransferFailed.selector);
+        receiver.exit(1 ether);
+        require(pool.assets() == 2 ether && pool.supply() == 2 ether, "state changed");
+        require(pool.shares(address(receiver)) == 2 ether, "shares changed");
+        require(address(pool).balance == 2 ether, "balance changed");
+        receiver.setRejectPayment(false);
+        receiver.exit(2 ether);
+        require(pool.assets() == 0 && pool.supply() == 0, "retry failed");
+        require(address(receiver).balance == 2 ether, "incorrect payout");
+    }
+}
