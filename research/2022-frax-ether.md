@@ -27,8 +27,10 @@ It is not a reproduction of the protocol or an ERC4626 implementation.
 | Solvency | Accounted assets never exceed actual ETH in tested flows |
 | Conservation | Supply equals sum of fixture participants' shares |
 | Complete exit | All tracked assets and shares are cleared after full redemption |
+| Callback guard | Nested redemption is rejected by the guard |
+| Failed payout | Accounting rolls back and a subsequent payout can succeed |
 
-Run locally: forge test --match-contract StakingPool2022Test
+Run locally: forge test --match-contract 'StakingPool2022Test|StakingCallbackTest'
 
 The existing GitHub Actions workflow automatically includes this suite in its
 offline and local-fork runs. Default fork block 19000000 is not the original
@@ -36,7 +38,7 @@ offline and local-fork runs. Default fork block 19000000 is not the original
 
 Limitations: no validator integration, token standard, proxy, oracle,
 withdrawal queue, economic attack modeling, or production deployment support.
-The non-reentrancy guard is included but has no dedicated callback regression
-test yet. Arithmetic assumes realistic fixture-sized values. This suite is not
+Callback and payout rollback checks exercise only the synthetic fixture.
+Arithmetic assumes realistic fixture-sized values. This suite is not
 a comprehensive audit. No live balances, addresses, or current vulnerabilities
 are asserted. Any future protocol-specific tests require documented authorization.
